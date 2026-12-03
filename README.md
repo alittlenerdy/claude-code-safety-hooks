@@ -2,12 +2,13 @@
 
 Stop your AI agent from reading secret values out of `.env`, `vercel env pull`, `printenv` and 30+ workarounds. **Names are free, values are not.**
 
-Three small, dependency-free Python hooks for [Claude Code](https://code.claude.com/docs/en/hooks):
+Four small, dependency-free Python hooks for [Claude Code](https://code.claude.com/docs/en/hooks):
 
 | Hook | Event | What it does |
 |---|---|---|
 | `secret-exposure-guard.py` | `PreToolUse` | Blocks Bash commands and file reads that would put a secret **value** into the transcript, and tells the agent the names-only alternative. |
 | `secret-guard.py` | `UserPromptSubmit` | Blocks a prompt that contains a pasted credential (the classic case: an editor line selection from `.env`). |
+| `chrome-secret-redact.py` | `PostToolUse` | Redacts secret-looking values (known key prefixes, long hex, and key-shaped tokens on API-key pages) from browser-automation tool output before the model reads it. |
 | `needs-you-gate.py` | `Stop` | When the agent ends a turn by handing work back to you ("Needs you", approval asks, click-through steps), makes it re-check once whether it could do the work itself. |
 
 ## Why
@@ -15,6 +16,14 @@ Three small, dependency-free Python hooks for [Claude Code](https://code.claude.
 An agent that needs to know which environment variables exist almost never needs their values. But the obvious commands (`vercel env pull`, `cat .env.local`, `printenv`) dump every value into the session transcript. Transcripts persist, and rotating a credential does not scrub history. The cheap fix is to never read the value at all.
 
 Telling the agent "be careful with `.env` files" does not hold up. It works around the instruction with `grep`, `python -c "open(...)"`, `find -exec cat` or a `while read` loop. These hooks enforce the rule at the tool-call boundary, and every block message hands the agent a safe command, so it can keep working.
+
+### Why the wrapper fix (v1.1)
+
+A guard that matches `vercel env pull` has to match it however it is launched. In our own setup an agent ran `timeout 60 vercel env pull ... --environment=production` to read a few counters, and the guard let it through: it stripped bare wrappers like `env` or `nice`, but not a wrapper that takes its own arguments. Every production value for four projects landed on disk (deleted within minutes, nothing printed, logged as an incident). The guard now strips `timeout`/`gtimeout DURATION`, `flock LOCK`, `taskset`, `chrt`, `ionice`, `doas`, `chronic`, `unbuffer` and `watch`, including their options and option values (`nice -n 10`, `timeout -k 5`). Six new test cases cover the exact shape plus allow cases (`timeout 60 npm run build`, `timeout 60 vercel env ls`).
+
+### Why the browser redactor
+
+Blocking shell reads doesn't cover an agent that opens a vendor's API-key page in a browser and reads the page text. It happened twice in one afternoon before `chrome-secret-redact.py` existed. The redactor rewrites the tool output, so the key never reaches the transcript. It can't redact a screenshot: pair it with a rule never to screenshot key pages.
 
 ## Install
 
@@ -131,7 +140,7 @@ Environment variables override the file. The gate blocks at most once per turn: 
 tests/run-hook-tests.sh
 ```
 
-This runs every hook's `--self-test`, then checks that each hook fails open on malformed stdin. CI runs the same script on Linux and macOS with Python 3.10, 3.12 and 3.13.
+This runs every hook's `--self-test`, then checks that each hook fails open on malformed stdin. Current counts: `secret-exposure-guard` 136 cases (80 block, 51 allow, 5 end-to-end), `secret-guard` 15, `needs-you-gate` 13, `chrome-secret-redact` 5 (synthetic fixtures). CI runs the same script on Linux and macOS with Python 3.10, 3.12 and 3.13.
 
 ## License
 

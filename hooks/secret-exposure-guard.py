@@ -163,6 +163,13 @@ WRAPPERS = {
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "bash-5.2"}
 RUNNERS = {"npx", "pnpm", "yarn", "bunx", "bun", "pnpx"}
 SEP_CHARS = set("();|&<>")
+# Wrappers that consume N positional args before the real command
+# (`timeout 60 cmd`, `flock /tmp/lock cmd`, `taskset 0x1 cmd`).
+ARG_WRAPPERS = {"timeout": 1, "gtimeout": 1, "flock": 1, "taskset": 1, "chrt": 1,
+                "ionice": 0, "doas": 0, "chronic": 0, "unbuffer": 0, "watch": 0}
+# Wrapper options whose value is a separate token (`nice -n 10`, `timeout -k 5`).
+WRAPPER_FLAGS_WITH_VALUE = {"-n", "-k", "-s", "-c", "-p", "-u", "-g", "-o", "-i",
+                            "--signal", "--kill-after", "--adjustment", "--interval"}
 
 
 def tokenize(text: str):
@@ -211,8 +218,19 @@ def normalize(args):
         if ENV_ASSIGN.match(head):
             args.pop(0)
             continue
-        if base in WRAPPERS:
+        if base in WRAPPERS or base in ARG_WRAPPERS:
+            # A wrapper with arguments (`timeout 60 vercel env pull ...`) used to slip
+            # through, because only the bare wrapper word was stripped. Strip the
+            # wrapper, its options (and the value of options that take one), then the
+            # positional args the wrapper itself consumes (timeout's DURATION).
             args.pop(0)
+            while args and args[0].startswith("-") and args[0] != "-":
+                flag = args.pop(0)
+                if flag in WRAPPER_FLAGS_WITH_VALUE and args:
+                    args.pop(0)
+            for _ in range(ARG_WRAPPERS.get(base, 0)):
+                if args:
+                    args.pop(0)
             continue
         if base == "env":
             rest = args[1:]
@@ -548,6 +566,12 @@ CASES = [
     # (command, should_block, label)
     # ---- BLOCK: vercel
     ("vercel env pull", True, "vercel env pull"),
+    ("timeout 60 vercel env pull .env.prod --environment=production", True, "timeout-wrapped env pull"),
+    ("gtimeout -k 5 30 vercel env pull", True, "gtimeout with flags"),
+    ("nice -n 10 vercel env pull", True, "nice -n wrapped env pull"),
+    ("flock /tmp/x vercel env get STRIPE_SECRET_KEY", True, "flock-wrapped env get"),
+    ("timeout 60 npm run build", False, "timeout wrapper on a safe command"),
+    ("timeout 60 vercel env ls", False, "timeout-wrapped vercel env ls (names)"),
     ("vercel env pull .env.local --environment=production", True, "vercel env pull + flags"),
     ("vercel env get STRIPE_SECRET_KEY", True, "vercel env get"),
     ("npx  vercel   env  pull", True, "npx-wrapped vercel env pull"),
