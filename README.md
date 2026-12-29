@@ -19,11 +19,11 @@ Telling the agent "be careful with `.env` files" does not hold up. It works arou
 
 ### Why the wrapper fix (v1.1)
 
-A guard that matches `vercel env pull` has to match it however it is launched. In our own setup an agent ran `timeout 60 vercel env pull ... --environment=production` to read a few counters, and the guard let it through: it stripped bare wrappers like `env` or `nice`, but not a wrapper that takes its own arguments. Every production value for four projects landed on disk (deleted within minutes, nothing printed, logged as an incident). The guard now strips `timeout`/`gtimeout DURATION`, `flock LOCK`, `taskset`, `chrt`, `ionice`, `doas`, `chronic`, `unbuffer` and `watch`, including their options and option values (`nice -n 10`, `timeout -k 5`). Six new test cases cover the exact shape plus allow cases (`timeout 60 npm run build`, `timeout 60 vercel env ls`).
+A guard that matches `vercel env pull` has to match it however it is launched. Stripping bare wrappers like `env` or `nice` is not enough, because some wrappers take their own arguments. The guard strips `timeout`/`gtimeout DURATION`, `flock LOCK`, `taskset`, `chrt`, `ionice`, `doas`, `chronic`, `unbuffer` and `watch`, including their options and option values (`nice -n 10`, `timeout -k 5`). Test cases cover the wrapped form plus allow cases (`timeout 60 npm run build`, `timeout 60 vercel env ls`).
 
 ### Why the browser redactor
 
-Blocking shell reads doesn't cover an agent that opens a vendor's API-key page in a browser and reads the page text. It happened twice in one afternoon before `chrome-secret-redact.py` existed. The redactor rewrites the tool output, so the key never reaches the transcript. It can't redact a screenshot: pair it with a rule never to screenshot key pages.
+Blocking shell reads doesn't cover an agent that opens a vendor's API-key page in a browser and reads the page text. `chrome-secret-redact.py` rewrites the tool output, so the key never reaches the transcript. It can't redact a screenshot: pair it with a rule never to screenshot key pages.
 
 ## Install
 
@@ -98,17 +98,7 @@ v="$API_KEY"; echo "len=${#v} ...${v: -4}" # fingerprint, not value
 grep -rn API_KEY src/                      # searching code for a name
 ```
 
-**Known gaps, on purpose:** `grep -r SOME_NAME .` across a tree that happens to contain a dotenv looks exactly like a legitimate code search. A guard that fires on every code search gets switched off, so this one stays open. And nothing here can retract a value that has already reached a transcript. If that happens, rotate it.
-
-## Override
-
-The human can bypass `secret-exposure-guard` deliberately:
-
-```bash
-CLAUDE_ALLOW_SECRET_EXPOSURE=1 vercel env pull .env.local
-```
-
-The hook honors the variable inline, as a prefix anywhere in the command, or exported in the environment Claude Code runs in. The exported form is the only one the path-addressed tools (`Read`, `Edit`) can see. Nothing stops an agent from typing the prefix itself. This is a speed bump against accidents, which covers almost every real leak, not a sandbox.
+**Known gaps, on purpose:** `grep -r SOME_NAME .` across a tree that happens to contain a dotenv looks exactly like a legitimate code search. A guard that fires on every code search gets switched off, so this one stays open. And nothing here can retract a value that has already reached a transcript. If that happens, rotate it. This is a speed bump against accidents, not a sandbox.
 
 ## Configuring `needs-you-gate`
 
